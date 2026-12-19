@@ -250,6 +250,16 @@ export async function serve({ host = "127.0.0.1", port = 4747, log = () => {}, o
     if (!board) return;
     res.json(board.state());
   });
+  app.get("/boards/:key/api/decisions", (req, res) => {
+    const board = getBoard(req, res);
+    if (!board) return;
+    board.syncSource();
+    res.json(board.workflow.publicState().decisions);
+  });
+  app.post("/boards/:key/api/decisions/:id/select", (req, res) => {
+    const board = getBoard(req, res);
+    if (board) res.json(board.workflow.selectDecision(req.params.id, req.body || {}));
+  });
   app.get("/boards/:key/api/workflow", (req, res) => {
     const board = getBoard(req, res);
     if (board) res.json(board.workflow.publicState());
@@ -449,9 +459,10 @@ export async function serve({ host = "127.0.0.1", port = 4747, log = () => {}, o
       const notes = board.notesForAgent(result.notes);
       const body = {
         status: "feedback",
-        plan: { path: board.path, title: board.model ? board.model.title : null, counts: board.model ? board.model.counts : null },
+        plan: { path: board.path, title: board.model ? board.model.title : null, counts: board.summary().counts },
         notes,
-        next_step: feedbackNextStep(board.path, notes),
+        ...(result.decisions.length ? { decisions: result.decisions } : {}),
+        next_step: feedbackNextStep(board.path, notes, result.decisions),
       };
       const ids = result.notes.map((n) => n.id);
       res.on("finish", () => {
@@ -459,7 +470,8 @@ export async function serve({ host = "127.0.0.1", port = 4747, log = () => {}, o
           try { board.workflow.coordinator(board.workflow.state, { worker: req.query.worker, token: req.query.token }); }
           catch { board.releasePoll(pollRef); return; }
         }
-        board.markDelivered(ids);
+        try { board.markDelivered(ids, result.decisions); }
+        catch (error) { log(`Feedback acknowledgement failed: ${error.message}`); }
         board.releasePoll(pollRef);
       });
       res.json(body);

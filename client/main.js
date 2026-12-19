@@ -7,6 +7,7 @@ import { renderChangesPanel, changeGroups } from "./changes.js";
 import { ago, anchorKeyOf, clock, cssEscape, dayLabel, describeEvent as describeEv, esc, eventKey, fileSize } from "./util.js";
 import { createWhiteboardHost } from "./whiteboard.js";
 import { createDiagramViewer } from "./diagram-viewer.js";
+import { createDecisions } from "./decisions.js";
 import { createPlanReader, renderNow } from "./reader.js";
 import { setupPanelResize } from "./resize.js";
 import { anchorForHash, samePageHash } from "./links.js";
@@ -60,9 +61,11 @@ const reader = createPlanReader({
   toolbar: toolbarEl, expand: expandBtn, collapse: collapseBtn,
   getState: () => state, load: loadJson, save: saveJson, onLayout: () => renderRuler(),
 });
-const workflow = createWorkflowHost({ api, base: API, getState: () => state, getSince: () => since, notify: (message) => toast(message), onRefresh: async () => {
+async function refreshBoard() {
   if (await refreshState()) { paint(); renderTopbar(); renderPanel(); }
-} });
+}
+const paintDecisions = createDecisions({ board: boardEl, api, notify: message => toast(message), refresh: refreshBoard });
+const workflow = createWorkflowHost({ api, base: API, getState: () => state, getSince: () => since, notify: (message) => toast(message), onRefresh: refreshBoard });
 
 function loadJson(key, fallback) {
   try {
@@ -167,18 +170,22 @@ const isPhone = () => window.matchMedia("(max-width: 900px)").matches;
 
 // ---------------------------------------------------------------- board
 
+let nowHTML;
 function renderBoard() {
   const position = renderedBoardHTML === null ? undefined : reader.position();
   if (state.error) {
+    nowHTML = "";
     boardEl.innerHTML = `<div class="board-error"><h2>Cannot show the plan</h2><p>${esc(state.error)}</p><p class="muted">${esc(state.path)}</p></div>`;
     return;
   }
   boardEl.innerHTML = `<article class="plan">${state.html}</article>`;
   const plan = boardEl.querySelector(".plan");
   const title = plan.querySelector('h1.section-head');
-  if (title) title.insertAdjacentHTML("afterend", renderNow(state.items));
-  else plan.insertAdjacentHTML("afterbegin", renderNow(state.items));
+  nowHTML = renderNow(state.items, state.workflow?.decisions);
+  if (title) title.insertAdjacentHTML("afterend", nowHTML);
+  else plan.insertAdjacentHTML("afterbegin", nowHTML);
   renderedBoardHTML = state.html;
+  paintDecisions(state.workflow?.decisions || []);
   reader.mount(plan, position);
   renderDiagrams();
   paint();
@@ -186,6 +193,14 @@ function renderBoard() {
 
 // Decorations, reading outline and the ruler always go together.
 function paint() {
+  if (nowHTML) {
+    const next = renderNow(state.items, state.workflow?.decisions);
+    if (next !== nowHTML) {
+      boardEl.querySelector(".plan-now").outerHTML = next;
+      nowHTML = next;
+    }
+  }
+  paintDecisions(state.workflow?.decisions || []);
   decorateBoard();
   reader.render();
   renderRuler();
@@ -549,7 +564,7 @@ function anchorFromKey(key) {
 boardEl.addEventListener("click", (ev) => {
   const t = ev.target;
   if (!(t instanceof Element)) return;
-  if (t.closest("summary")) return;
+  if (t.closest("summary, .decision")) return;
   const thoughts = t.closest("[data-thoughts]");
   if (thoughts) {
     select({ type: "section", section: thoughts.dataset.thoughts });
@@ -636,7 +651,8 @@ boardEl.addEventListener("click", (ev) => {
   select({ type: "board" });
 });
 
-boardEl.addEventListener("mouseup", () => {
+boardEl.addEventListener("mouseup", event => {
+  if (event.target.closest(".decision")) return;
   setTimeout(() => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return;
@@ -718,7 +734,7 @@ function isTyping(el) {
 
 document.addEventListener("keydown", (ev) => {
   if (document.body.classList.contains("diagram-viewer-open")) return;
-  if (isTyping(ev.target)) return;
+  if (isTyping(ev.target) || ev.target.closest?.(".decision")) return;
   if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (document.body.classList.contains("wb-open")) {
     if (ev.key === "Escape") wb.close();
@@ -1189,7 +1205,8 @@ function renderTopbar() {
   if (currentOption) currentOption.textContent = state.title;
   document.title = `${state.title} · planboard`;
   const c = state.counts || {};
-  const attention = [c.question ? `${c.question} to decide` : "", c.blocked ? `${c.blocked} blocked` : ""].filter(Boolean);
+  const open = (c.question || 0) + (state.workflow?.decisions || []).filter(d => !d.removed && d.status !== "selected").length;
+  const attention = [open ? `${open} to decide` : "", c.blocked ? `${c.blocked} blocked` : ""].filter(Boolean);
   progressEl.innerHTML = attention.length ? `<span class="progress-text">${esc(attention.join(" · "))}</span>` : "";
   const n = (state.events_since || []).length;
   if (n) {
@@ -1208,7 +1225,7 @@ changesChip.addEventListener("click", () => {
 function renderPresence() {
   const p = state.presence || "waiting";
   const owner = state.poll_owner && p !== "waiting" ? ` · ${state.poll_owner}` : "";
-  const text = !connected ? "disconnected – reconnecting…" : p === "listening" ? `agent is listening${owner}` : p === "working" ? `agent is working on your notes…${owner}` : "no agent listening";
+  const text = !connected ? "disconnected – reconnecting…" : p === "listening" ? `agent is listening${owner}` : p === "working" ? `agent is working on your feedback…${owner}` : "no agent listening";
   presenceEl.innerHTML = `<span class="dot ${connected ? p : "offline"}"></span><span class="presence-text">${esc(text)}</span>`;
   presenceEl.title = state.poll_owner ? `listener: ${state.poll_owner}` : "no planboard poll is attached - the agent is not waiting for notes";
 }

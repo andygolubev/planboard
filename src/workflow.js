@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { applyChoice, branch, decisionView, definitionChanges, dependencies, selectChoice, taskChoices } from "./decisions.js";
 import { WorkflowStore } from "./workflow-store.js";
 import { digest, fail, uid, requireString, HOSTS, LEASE_MS, OUTCOMES } from "./workflow-schema.js";
 import { indexSpecifications, loadWorkflowConfig, workflowConfigPath } from "./workflow-specs.js";
@@ -29,8 +30,12 @@ function binding(s, taskId) {
   const decisions = Object.fromEntries((task.decisions || []).map((id) => [id, s.specs.decisions[id]?.revision || null]));
   const components = Object.fromEntries((task.components || []).map((id) => [id, s.specs.components[id]?.revision || null]));
   const checks = Object.fromEntries((task.checks || []).map((id) => [id, s.config.checks[id]]));
-  const dependencies = Object.fromEntries(list(task.depends_on).map((id) => [id, taskArtifact(s, id)?.id || null]));
-  return { requirements, decisions, components, checks, dependency_artifacts: dependencies, contract_revision: digest({ task, requirements, decisions, components, checks, dependencies }) };
+  const artifacts = Object.fromEntries(dependencies(s, task).map(id => [id, taskArtifact(s, id)?.id || null]));
+  const choices = taskChoices(s, taskId);
+  // Omit an empty binding so existing candidate hashes remain valid.
+  const inputs = choices.length ? { choices } : {};
+  return { requirements, decisions, components, checks, ...inputs, dependency_artifacts: artifacts,
+    contract_revision: digest({ task, requirements, decisions, components, checks, dependencies: artifacts, ...inputs }) };
 }
 function taskArtifact(s, task) {
   return values(s.artifacts).filter((a) => a.task === task).sort((a, b) => b.sequence - a.sequence)[0] || null;
@@ -60,18 +65,30 @@ function acceptance(s, taskId) {
 }
 function blockers(s, taskId) {
   const t = lookupTask(s, taskId);
-  const out = list(t.depends_on).filter((id) => acceptance(s, id).acceptance !== "accepted").map((id) => `Waiting for validated ${id}`);
+  const path = branch(s, taskId);
+  if (path === "excluded") return [`Excluded by ${t.when.decision}`];
+  const out = dependencies(s, t).filter(id => branch(s, id) === "waiting" || acceptance(s, id).acceptance !== "accepted").map(id => `Waiting for validated ${id}`);
+  if (path === "waiting") out.unshift(`Waiting for decision ${t.when?.decision || "(invalid)"}`);
   for (const issue of s.specs.issues || []) if (issue.level === "error" && (!issue.task || issue.task === taskId)) out.push(issue.message);
   return out;
+}
+function requireBranch(s, id) {
+  if (branch(s, id) === "active" && !taskChoices(s, id).length) return;
+  const waits = blockers(s, id);
+  if (waits.length) fail(waits.join("; "), "DEPENDENCY_BLOCKED", 409);
 }
 function view(s, model, events = []) {
   const tasks = (model?.items || []).filter((i) => i.status).map((i) => {
     const managed = Boolean(s.config?.tasks?.[i.id]);
     const run = values(s.runs).filter((r) => r.task === i.id).sort((a, b) => b.sequence - a.sequence)[0];
     const attempt = values(s.attempts).filter((a) => a.run === run?.id).sort((a, b) => b.sequence - a.sequence)[0];
-    return { id: i.id, text: i.text, status: i.status, managed, ...acceptance(s, i.id), phase: run?.phase || attempt?.phase || "idle", worker: attempt?.worker || null, attempt: attempt?.number || 0, started_at: attempt?.started_at || null, confirmed: attempt?.confirmed ?? false, blockers: managed ? blockers(s, i.id) : [] };
+    const condition = branch(s, i.id);
+    return { id: i.id, text: i.text, status: i.status, managed, excluded: condition === "excluded", awaiting_decision: condition === "waiting", ...acceptance(s, i.id), phase: run?.phase || attempt?.phase || "idle", worker: attempt?.worker || null, attempt: attempt?.number || 0, started_at: attempt?.started_at || null, confirmed: attempt?.confirmed ?? false, blockers: managed ? blockers(s, i.id) : [] };
   });
   const copied = publicCopy(s);
+  // Keep interactive decisions separate from externally indexed specs.
+  delete copied.choices;
+  copied.decisions = decisionView(s, model, events);
   for (const result of values(copied.results)) result.fresh = result.fresh !== false && !copied.artifacts[result.artifact]?.stale;
   return { ...copied, enabled: Boolean(s.config), tasks, events: publicCopy(events.slice(-100)), history_coverage: "Full revisions from workflow activation; earlier file history may be incomplete" };
 }
@@ -120,6 +137,7 @@ export function readWorkflow(planPath, boardDir, model, { fullHistory = false } 
   const store = new WorkflowStore(boardDir, { readonly: true });
   const state = structuredClone(store.state);
   let error = null;
+  for (const choice of definitionChanges(state, model)) applyChoice(state, choice, new Date().toISOString());
   try {
     const loaded = loadWorkflowConfig(planPath);
     if (loaded) { state.config = loaded.config; state.specs = retainAcceptedRequirements(indexSpecifications({ planPath, config: state.config, model, previous: state.specs }), state); }
@@ -174,6 +192,10 @@ export class Workflow {
     this.reconciling = true;
     const before = this.state.revision;
     try {
+      for (const choice of definitionChanges(this.state, this.board.model)) {
+        this.store.transaction({ type: `decision.${choice.status}`, actor: "external-file-observer" },
+          (s, at) => applyChoice(s, choice, at));
+      }
       this.finishConfiguration();
       const loaded = loadWorkflowConfig(this.board.path);
       if (loaded) {
@@ -214,7 +236,23 @@ export class Workflow {
       }
       this.error = null;
     } catch (err) { this.error = err.message; }
-    finally { this.reconciling = false; if (this.state.revision !== before) this.notify(); }
+    finally {
+      this.reconciling = false;
+      if (this.state.revision !== before) {
+        this.notify();
+        this.board.wakePoll();
+      }
+    }
+  }
+
+  selectDecision(id, data) {
+    this.board.syncSource();
+    this.reconcile();
+    if (this.error || this.board.error) fail(this.error || this.board.error, "WORKFLOW_ERROR", 409);
+    const result = selectChoice(this.store, this.board.model, id, data);
+    this.notify();
+    this.board.wakePoll();
+    return result;
   }
 
   publicState() {
@@ -265,7 +303,9 @@ export class Workflow {
   }
 
   mutate(family, action, data = {}) {
+    this.board.syncSource();
     this.reconcile();
+    if (this.board.error) fail(this.board.error, "PLAN_ERROR", 409);
     requireString(data.idempotency_key, "idempotency_key");
     if (this.error && !(family === "spec" && ["configure", "reconciled"].includes(action))) fail(this.error, "WORKFLOW_ERROR", 409);
     if (!this.state.config && !(family === "spec" && ["configure", "refresh"].includes(action))) fail("Configure a workflow first", "NOT_CONFIGURED", 409);
@@ -389,7 +429,7 @@ export class Workflow {
       const manifest = snapshotArtifact(w.workspace, scope, { exclude: [this.board.path, workflowConfigPath(this.board.path), this.board.dir] });
       const number = values(s.attempts).filter((a) => a.run === r.id).length + 1;
       const a = { id: uid("attempt"), worker: w.id, run: r.id, task: r.task, number, token: uid("fence"), expires_at: isoAfter(at), confirmed: true, phase: "running", started_at: at, sequence: s.revision + 1,
-        packet: { id: r.task, task: r.task, run_id: r.id, attempt: number, objective: task.objective || r.objective, requirements: bindings.requirements, criteria: task.criteria, decisions: bindings.decisions, components: bindings.components, dependencies: task.depends_on || [], scope, outputs: task.outputs || [], checks: Object.fromEntries(Object.entries(bindings.checks).map(([id, check]) => [id, check.evaluation ? { ...check, evaluation: { ...check.evaluation, held_out: check.evaluation.held_out.map((scenario) => ({ id: scenario.id })) } } : check])), input_revision: manifest.hash, contract_revision: bindings.contract_revision, profile: task.profile || "custom" } };
+        packet: { id: r.task, task: r.task, run_id: r.id, attempt: number, objective: task.objective || r.objective, requirements: bindings.requirements, criteria: task.criteria, decisions: bindings.decisions, choices: bindings.choices || [], components: bindings.components, dependencies: dependencies(s, task), scope, outputs: task.outputs || [], checks: Object.fromEntries(Object.entries(bindings.checks).map(([id, check]) => [id, check.evaluation ? { ...check, evaluation: { ...check.evaluation, held_out: check.evaluation.held_out.map((scenario) => ({ id: scenario.id })) } } : check])), input_revision: manifest.hash, contract_revision: bindings.contract_revision, profile: task.profile || "custom" } };
       s.attempts[a.id] = a; r.phase = "running"; r.attempt = a.id; return a;
     }
     if (action === "heartbeat" || action === "release") {
@@ -404,11 +444,12 @@ export class Workflow {
     if (action === "create") {
       this.coordinator(s, data);
       const task = lookupTask(s, data.task);
+      requireBranch(s, data.task);
       const item = this.board.model.items.find((i) => i.id === data.task && !i.autoId && i.status);
       if (!item) fail("Managed task must have an explicit Markdown checkbox anchor");
       const instruction = data.instruction || `manual:${data.idempotency_key}`;
       if (data.instruction) entity(s.instructions, instruction, "instruction");
-      const duplicate = values(s.runs).find((r) => r.instruction === instruction && r.task === data.task && (r.repair_of || null) === (data.repair_of || null));
+      const duplicate = values(s.runs).find((r) => !r.superseded_by && r.instruction === instruction && r.task === data.task && (r.repair_of || null) === (data.repair_of || null));
       if (duplicate) return duplicate;
       const running = values(s.runs).find((r) => r.task === data.task && !["cancelled", "candidate"].includes(r.phase));
       if (running) fail("Task already has an unfinished run; reconcile or cancel it", "RUN_ACTIVE", 409);
@@ -423,6 +464,7 @@ export class Workflow {
         r.phase = "cancelled"; r.reason = data.reason || "Cancelled by coordinator";
         for (const a of values(s.attempts)) if (a.run === r.id && active(a)) { a.phase = "cancelled"; a.ended_at = at; }
       } else {
+        requireBranch(s, r.task);
         if (!["queued", "dispatched", "uncertain", "interrupted"].includes(r.phase)) fail("Cannot dispatch an active or completed run", "RUN_UNAVAILABLE", 409);
         if (!["dispatched", "uncertain", "failed"].includes(data.phase)) fail("dispatch phase must be dispatched, uncertain, or failed");
         r.phase = data.phase === "failed" ? "interrupted" : data.phase;
@@ -442,8 +484,10 @@ export class Workflow {
       const worker = this.coordinator(s, data);
       if (data.workspace && fs.realpathSync(data.workspace) !== worker.workspace) fail("Integration must use the coordinator's registered workspace");
       const task = lookupTask(s, data.task);
-      const required = task.integration_of || [];
-      if (!required.length) fail("Integration task must declare integration_of tasks");
+      const waits = blockers(s, data.task);
+      if (waits.length) fail(waits.join("; "), "GATE_BLOCKED", 409);
+      const required = dependencies(s, task, "integration_of");
+      if (!list(task.integration_of).length) fail("Integration task must declare integration_of tasks");
       if (values(s.attempts).some((a) => a.task === data.task && active(a))) fail("Integration task already has an active writer", "RUN_ACTIVE", 409);
       const artifacts = (data.artifacts || []).map((id) => entity(s.artifacts, id, "artifact"));
       if (required.some((id) => !artifacts.some((a) => a.task === id && !a.stale && acceptance(s, id).acceptance === "accepted" && taskArtifact(s, id).id === a.id))) fail("Integration requires current accepted artifacts for every integration_of task", "GATE_BLOCKED", 409);
@@ -459,7 +503,9 @@ export class Workflow {
     const task = lookupTask(s, taskId);
     const bindings = binding(s, taskId);
     const integrated = data.integrated || [];
-    if ((task.integration_of || []).some((id) => !integrated.some((aid) => s.artifacts[aid]?.task === id && !s.artifacts[aid].stale && acceptance(s, id).acceptance === "accepted"))) fail("Integration candidate is missing validated inputs", "GATE_BLOCKED", 409);
+    requireBranch(s, taskId);
+    if (integrated.some(id => branch(s, s.artifacts[id]?.task) !== "active")) fail("Cannot integrate an inactive branch", "GATE_BLOCKED", 409);
+    if (dependencies(s, task, "integration_of").some((id) => !integrated.some((aid) => s.artifacts[aid]?.task === id && !s.artifacts[aid].stale && acceptance(s, id).acceptance === "accepted"))) fail("Integration candidate is missing validated inputs", "GATE_BLOCKED", 409);
     const manifest = snapshotArtifact(workspace, task.artifact_scope || task.scope || ["."], { exclude: [this.board.path, workflowConfigPath(this.board.path), this.board.dir] });
     const artifact = { id: uid("artifact"), task: taskId, run: attempt?.run || null, attempt: attempt?.id || null, producer_worker: attempt?.worker || data.producer_worker || null, at, sequence: s.revision + 1, manifest, ...bindings, summary: String(data.summary || ""), issues: Array.isArray(data.issues) ? data.issues : [], handoff: String(data.handoff || ""), integrated, stale: false, evidence: this.saveEvidence(data.evidence || []) };
     s.artifacts[artifact.id] = artifact;
@@ -568,7 +614,7 @@ export class Workflow {
     const records = fs.existsSync(this.store.file) ? fs.readFileSync(this.store.file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
     const states = ids.map((id) => id === 0 ? {} : records.find((r) => r.sequence === id)?.state || {});
     const changes = [];
-    for (const group of ["specs", "config", "runs", "attempts", "artifacts", "results", "accepted_changes"]) {
+    for (const group of ["specs", "config", "choices", "runs", "attempts", "artifacts", "results", "accepted_changes"]) {
       const [a, b] = states.map((s) => publicCopy(s[group] || {}));
       for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) if (digest(a[id] ?? null) !== digest(b[id] ?? null)) changes.push({ group, id, before: a[id] ?? null, after: b[id] ?? null });
     }
@@ -579,8 +625,9 @@ export class Workflow {
   resume(since) {
     const current = this.publicState();
     const eventFor = (task) => this.store.events.findLast((e) => e.task === task || e.detail?.result?.task === task || e.detail?.artifact?.task === task)?.id || null;
-    const tasks = current.tasks.map((t) => ({ ...t, event: eventFor(t.id), href: `#${t.id}` }));
-    return { title: this.board.model?.title || "Plan", objective: this.state.config?.objective || this.board.model?.title || "", scope: values(this.state.config?.tasks).flatMap((t) => t.scope || []), revision: this.state.revision, as_of: new Date().toISOString(), error: this.error, history_coverage: current.history_coverage,
+    const tasks = current.tasks.filter(t => !t.excluded).map((t) => ({ ...t, event: eventFor(t.id), href: `#${t.id}` }));
+    return { title: this.board.model?.title || "Plan", objective: this.state.config?.objective || this.board.model?.title || "", scope: tasks.flatMap(t => current.config?.tasks?.[t.id]?.scope || []), revision: this.state.revision, as_of: new Date().toISOString(), error: this.error, history_coverage: current.history_coverage,
+      interactive_decisions: current.decisions,
       decisions: values(this.state.specs.decisions).filter((d) => d.status !== "proposed"), validated: tasks.filter((t) => t.acceptance === "accepted"), incomplete: tasks.filter((t) => t.managed && t.acceptance !== "accepted"),
       changes: this.history({ from: since || this.board.store.visitInfo().since || undefined, limit: 200 }),
       next_actions: tasks.filter((t) => t.managed && t.acceptance !== "accepted" && !t.blockers.length && !["running", "claimed"].includes(t.phase)).map((t) => ({ task: t.id, action: t.acceptance === "pending" ? "Complete required validation" : t.acceptance === "stale" ? "Submit and validate a fresh candidate" : "Claim assignment", href: t.href, event: t.event })),

@@ -2447,3 +2447,67 @@ body { background: var(--bg) var(--workspace-image) center top / cover fixed no-
   .wf-field :is(input, select) { min-height: 38px; font-size: 12px; }
   .tabs .tab { min-height: 38px; }
 }
+
+/* Interactive decisions share the document column, including when the user
+   resizes either panel. Base the comparison layout on available card width. */
+.decision {
+  container-type: inline-size;
+  margin: 18px 0;
+  padding: clamp(14px, 2vw, 22px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--paper) 74%, transparent);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.dc-meta, .dc-actions, .dc-facts, .dc-name { display: flex; align-items: center; gap: 8px; }
+.dc-meta, .dc-actions, .dc-facts { flex-wrap: wrap; }
+.dc-meta { justify-content: space-between; color: var(--muted); font-size: 12px; }
+.dc-meta strong { font-weight: 600; color: var(--question); }
+.decision[data-status="selected"] .dc-meta strong { color: var(--done); }
+.plan .decision h3 { font-size: 19px; letter-spacing: -.35px; margin: 6px 0; line-height: 1.3; }
+.plan .decision p { color: var(--muted); margin: 6px 0 0; }
+.dc-grid { display: grid; gap: 10px; margin: 16px 0 0; }
+@container (min-width: 420px) { .dc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (min-width: 608px) { .dc-grid:has(> :nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.dc-option {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 13px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--paper);
+  font-size: 13px; line-height: 1.45;
+}
+label.dc-option { cursor: pointer; }
+label.dc-option:hover { border-color: var(--accent); }
+.dc-option:has(:checked), .dc-selected { background: var(--accent-soft); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.dc-name { font-size: 15px; }
+.dc-head { display: flex; flex-direction: column; gap: 8px; }
+@container (min-width: 420px) {
+  .dc-option { display: grid; grid-row: span 4; grid-template-rows: subgrid; align-items: start; }
+  .dc-pros { grid-row: 2; }
+  .dc-cons { grid-row: 3; }
+  .dc-facts { grid-row: 4; }
+}
+.dc-option input { margin: 0; flex: 0 0 16px; height: 16px; accent-color: var(--accent); }
+.dc-recommended { color: var(--accent); background: var(--accent-soft); align-self: flex-start; font-weight: 600; font-size: 11px; padding: 3px 7px; border-radius: 5px; }
+.dc-list { display: grid; gap: 3px; }
+.dc-list strong { font-size: 12px; color: var(--muted); }
+.dc-list span { display: flex; gap: 6px; }
+.dc-list b { color: var(--done); }
+.dc-cons b { color: var(--blocked); }
+.dc-facts { margin-top: auto; border-top: 1px solid var(--line); padding-top: 9px; font-size: 12px; color: var(--muted); }
+.dc-facts b { color: var(--ink); font-weight: 600; }
+.plan .decision .dc-why { margin: 14px 0; font-size: 13px; }
+.dc-why b { color: var(--ink); }
+.dc-instructions { display: block; font-size: 13px; margin-top: 15px; font-weight: 600; }
+.dc-instructions span { font-weight: 400; color: var(--muted); }
+.dc-instructions textarea { display: block; width: 100%; resize: vertical; font-weight: 400; font-size: 14px; padding: 8px 10px; margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.dc-actions { margin-top: 12px; }
+.decision :is(button, input, textarea, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.dc-answer { background: var(--accent-soft); color: var(--accent); border-left: 3px solid var(--accent); padding: 10px 14px; margin: 14px 0; border-radius: 5px; }
+.dc-text { color: var(--ink); white-space: pre-wrap; margin-top: 4px; }
+.dc-history > div { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 12px; font-size: 13px; }
+.dc-history time { display: block; color: var(--muted); font-size: 12px; }
+.decision-error, .decision [role="alert"]:not(:empty) { margin-top: 12px; color: var(--blocked); }
+@container (max-width: 419px) {
+  .decision .btn { min-height: 42px; }
+  .dc-instructions textarea { font-size: 16px; }
+}

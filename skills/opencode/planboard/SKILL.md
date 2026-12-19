@@ -35,9 +35,9 @@ Golden plan structure
   3. Architecture {#architecture}: the current design and rationale. Use a diagram
      only when it clarifies the design; keep old designs in supporting details.
   4. Decisions and questions {#decisions}: what must be decided, by whom, why,
-     and which action depends on it. Compare options in a table on the same
-     dimensions. Label recommendations; record the selected option, actor, date,
-     rationale and source. Options are not tasks. Unchosen does not mean done.
+     and which action depends on it. Use a :::decision block for interactive
+     alternatives or a table for reference. Label recommendations and give the
+     rationale. The board records confirmed selections in decision history.
   5. Risks and dependencies {#risks}: consequence, owner, mitigation and affected
      work; link related plans. Recheck assumptions when a dependency changes.
   6. Implementation {#implementation}: concrete actions with owner, completion
@@ -81,7 +81,7 @@ Golden plan structure
   in Results for the latest known outcome, {#now-verified} there for its last
   verified date/source (or Not yet verified), and {#now-next} in Handoff for the
   next action and owner. Keep these short; link their evidence or action. Open
-  [?] questions supply Needs your input. Do not maintain a duplicate Now section.
+  [?] questions and pending decisions supply Needs your input. Do not maintain a duplicate Now section.
   On resume or closeout, reconcile current scope, choices, diagrams, work states,
   evidence and handoff; add significant changes to Timeline. Existing authorization
   persists: optional questions do not block unrelated authorized work, and silence
@@ -122,6 +122,26 @@ During an active review:
 For context, use `planboard show PLAN.md` and
 `planboard thread PLAN.md <item-id>`. Export with
 `planboard export PLAN.md` when the user wants a combined plan and discussion.
+
+Interactive decisions
+  Propose alternatives in Markdown. Use one top-level :::decision id=storage
+  line (optionally append item=task-id), a ### title and context, then two or
+  more #### Option name {#option-id} headings. Under each, use Advantages:
+  and Disadvantages: with bullet lists, optional Effort: and Risk: lines.
+  Mark at most one with Recommended: true and follow it with Rationale: text.
+  Close with ::: on its own line. Keep IDs stable. Editing a definition
+  supersedes its answer. Never choose on the user's behalf without instructions.
+
+  Run `planboard decision PLAN.md list --pending` to discover open choices.
+  On feedback, read decisions[] even if notes[] is empty. Deduplicate by
+  event_id. Check `planboard decision PLAN.md show <id>` for the latest
+  revision before acting on decision_selected or decision_superseded.
+  Use selected_option and instructions, stop incompatible work, review stale
+  evidence and continue eligible tasks. Never revert code automatically.
+  Only notes require replies. Re-poll, retaining coordinator flags if enabled.
+  After restart, list all decisions and inspect history <id> before resuming.
+  Workflow tasks can use "when": {"decision":"storage","equals":"postgres"}.
+  Check resume for eligible work. Unrelated tasks can proceed immediately.
 
 Advanced workflow (opt-in)
   A sibling PLAN.workflow.json enables source-backed tasks, workers, candidate

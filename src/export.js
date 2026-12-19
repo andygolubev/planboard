@@ -234,6 +234,17 @@ export function exportMarkdown({ source, model, store, planPath, version = "", a
       out.push(`- ${formatWhen(ev.at).slice(11)} · ${target}: ${describeChange(ev)}`);
     }
   }
+  if (workflow?.decisions?.length) {
+    out.push("", "## Decision history", "");
+    for (const d of workflow.decisions) {
+      out.push(`**\`${d.id}\`** · ${d.status} · revision ${d.revision}`, "");
+      for (const h of d.history) {
+        out.push(`> ${h.at} · r${h.revision} · ${h.status} ${h.selected_option || ""}`);
+        if (h.instructions) out.push(">", ...h.instructions.split(/\r\n?|\n/).map(line => `>     ${line}`));
+        out.push("");
+      }
+    }
+  }
   if (workflow?.enabled) {
     out.push("", "## Workflow", "", `Recorded revision: ${workflow.revision}. ${workflow.history_coverage || ""}`, "");
     if (workflow.error) out.push(`Workflow error: ${workflow.error}`, "");

@@ -8,6 +8,7 @@
 //   - ```mermaid fences become clickable diagrams, images become pin-able figures.
 // Everything else renders as the Markdown it is; raw HTML/SVG passes through.
 
+import { analyzeDecisions, decisionBlock } from "./decision-markdown.js";
 import MarkdownIt from "markdown-it";
 import { executionCounts } from "./progress.js";
 
@@ -101,7 +102,9 @@ export function splitFrontMatter(source) {
 }
 
 function createMd() {
-  return new MarkdownIt({ html: true, linkify: true, typographer: false, breaks: false });
+  const md = new MarkdownIt({ html: true, linkify: true, typographer: false, breaks: false });
+  md.block.ruler.before("fence", "decision", decisionBlock, { alt: ["paragraph"] });
+  return md;
 }
 
 function plainText(inline) {
@@ -165,7 +168,7 @@ function claimId(explicit, fallback, used, warnings, line, what) {
 
 // Walk the token stream once, building the model and stamping tokens with the
 // metadata the renderer rules need (`token.meta`).
-function analyze(tokens, { offset, meta }) {
+function analyze(tokens, { offset, meta, excluded }) {
   const sections = [];
   const items = [];
   const diagrams = [];
@@ -235,7 +238,7 @@ function analyze(tokens, { offset, meta }) {
           depth: itemStack.length,
         };
         items.push(item);
-        if (status) {
+        if (status && !excluded?.has(id)) {
           if (section) section.counts[status]++, section.counts.total++;
         }
         itemStack.push(item);
@@ -295,7 +298,7 @@ function analyze(tokens, { offset, meta }) {
 
   const counts = emptyCounts();
   for (const item of items) {
-    if (!item.status) continue;
+    if (!item.status || excluded?.has(item.id)) continue;
     counts[item.status]++;
     counts.total++;
   }
@@ -318,7 +321,8 @@ function analyze(tokens, { offset, meta }) {
   }
 
   const title = meta.title || (sections.find((s) => s.level === 1) || {}).title || "Plan";
-  return { title, meta, sections, items, diagrams, images, counts, warnings };
+  const decisions = analyzeDecisions(tokens, items, warnings, offset);
+  return { title, meta, sections, items, diagrams, images, decisions, counts, warnings };
 }
 
 export function emptyCounts() {
@@ -342,6 +346,11 @@ function installRules(md, env) {
   const defaults = { ...md.renderer.rules };
   const rules = md.renderer.rules;
 
+  rules.decision = (tokens, idx) => {
+    const { content, meta: { decision, error } } = tokens[idx];
+    if (error) return `<div class="decision-error">${escapeHtml(error)}<pre>${escapeHtml(content)}</pre></div>\n`;
+    return `<div class="decision" data-decision="${decision.id}" data-line="${decision.line}">${escapeHtml(decision.title)}</div>\n`;
+  };
   rules.heading_open = (tokens, idx, options, _env, self) => {
     const s = tokens[idx].meta && tokens[idx].meta.section;
     if (!s) return self.renderToken(tokens, idx, options);
@@ -414,11 +423,17 @@ export function parsePlan(source, options = {}) {
   const md = createMd();
   const env = { assetBase: options.assetBase || "" };
   const tokens = md.parse(body, env);
-  const model = analyze(tokens, { offset, meta });
+  const model = analyze(tokens, { offset, meta, excluded: options.excluded });
   installRules(md, env);
   model.html = md.renderer.render(tokens, md.options, env);
   model.frontMatterLines = offset;
   return model;
+}
+
+// Keep the unfiltered model for edits and history. Section bars and the outline
+// use the same projection as the board and CLI summaries.
+export function projectPlan(model, source, excluded, assetBase) {
+  return excluded.size ? parsePlan(source, { assetBase, excluded }) : model;
 }
 
 // Change one item's checkbox character in place. Returns the new source and the

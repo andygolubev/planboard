@@ -10,12 +10,12 @@ import path from "node:path";
 import { AGENTS_MD_SECTION, CODEX_SKILL_MD, CURSOR_RULE_MDC, CURSOR_SKILL_MD, OPENCODE_SKILL_MD, PLAN_TEMPLATE, SKILL_MD, helpText, openNextStep } from "./guidance.js";
 import { boardDir, canonicalPlanPath, defaultHost, defaultPlanPath, defaultPort, ensureDir, planKey, readJson, serverInfoPath, serverLogPath, stateRoot } from "./paths.js";
 import { exportMarkdown } from "./export.js";
-import { STATUSES, STATUS_LABEL, lint, normalizeStatus, parsePlan, setItemStatus } from "./plan.js";
+import { STATUSES, STATUS_LABEL, lint, normalizeStatus, parsePlan, projectPlan, setItemStatus } from "./plan.js";
 import { BoardStore, anchorKey } from "./store.js";
 import { PACKAGE_ROOT, version } from "./version.js";
 import { WORKFLOW_COMMANDS, workflowCommand } from "./workflow-cli.js";
 
-const BOOL_FLAGS = new Set(["no-open", "json", "pending", "global", "takeover", "help", "version", "brief", "hook", "force", "quiet", "agents-md", "once", "coordinator"]);
+const BOOL_FLAGS = new Set(["no-open", "json", "pending", "global", "takeover", "help", "version", "brief", "hook", "force", "quiet", "agents-md", "once", "coordinator", "confirm-change"]);
 
 export function parseArgs(argv) {
   const flags = {};
@@ -195,7 +195,7 @@ async function cmdOpen(planArg, flags, ctx) {
     `progress: ${board.counts ? `${board.counts.done}/${board.counts.total} done` : "n/a"}`,
     `browser: ${opened ? "opened" : "not opened (open the url yourself)"}`,
   ];
-  if (!isLoopbackOnly(ctx.host)) lines.push(`network: bound to ${ctx.host} - anyone who can reach this machine on port ${ctx.port} can read the plan and write notes the agent will act on`);
+  if (!isLoopbackOnly(ctx.host)) lines.push(`network: bound to ${ctx.host} - anyone who can reach this machine on port ${ctx.port} can read the plan, select options and send notes to the agent`);
   lines.push(`next_step: ${openNextStep(canonical)}`);
   out(lines.join("\n"));
   void server;
@@ -210,7 +210,7 @@ async function cmdPoll(planArg, flags, ctx) {
   if (flags.worker) params.set("worker", String(flags.worker));
   if (flags.token) params.set("token", String(flags.token));
   if (flags.takeover) params.set("takeover", "1");
-  process.stderr.write(`planboard: waiting for notes on ${path.basename(canonical)}${timeout ? ` (up to ${timeout}s)` : ""} - Ctrl-C is safe, nothing is lost\n`);
+  process.stderr.write(`planboard: waiting for feedback on ${path.basename(canonical)}${timeout ? ` (up to ${timeout}s)` : ""} - Ctrl-C is safe, nothing is lost\n`);
   const r = await request("GET", `${api}/poll?${params}`, undefined, { timeoutMs: 0 });
   if (r.status === 409 && r.json?.code !== "COORDINATOR_REQUIRED") throw new CliError(r.json?.code && r.json.code !== "LISTENER_ACTIVE" ? `poll failed: ${r.json.error}` : `another poll is already listening on this board (${r.json.owner || "unknown owner"}); pass --takeover to replace it`, { code: 3 });
   if (r.json?.code === "COORDINATOR_REQUIRED") throw new CliError("this workflow board requires an active coordinator to poll", { code: 3, hint: "pass --worker <coordinator-id> --token <coordinator-token>; register and acquire a coordinator lease first" });
@@ -286,7 +286,7 @@ function loadLocal(planArg) {
   const source = fs.readFileSync(canonical, "utf8");
   const model = parsePlan(source);
   const store = new BoardStore(boardDir(canonical));
-  return { canonical, model, store };
+  return { canonical, model, store, source };
 }
 
 const MARK = { todo: "[ ]", in_progress: "[~]", done: "[x]", blocked: "[!]", question: "[?]", dropped: "[-]" };
@@ -336,9 +336,33 @@ async function localWorkflow(canonical, model, options) {
   return readWorkflow(canonical, boardDir(canonical), model, options);
 }
 
+async function cmdDecision(planArg, flags, [action = "list", id, option], ctx) {
+  const { api } = await ensureBoard(planArg, { ...ctx, quiet: true });
+  const response = await request("GET", `${api}/decisions`);
+  if (response.status !== 200) throw new CliError(response.json?.error || "Could not read decisions");
+  if (action === "list") return printJson(response.json.filter(d => !flags.pending || (!d.removed && d.status !== "selected")));
+  const decision = response.json.find(d => d.id === id);
+  if (!decision) throw new CliError(`Unknown decision: ${id || "(missing id)"}`);
+  if (action === "show") return printJson(decision);
+  if (action === "history") return printJson(decision.history);
+  if (action !== "select" || !option) throw new CliError("usage: planboard decision PLAN.md select <decision-id> <option-id> [--instructions <text>]");
+  const revision = Number(flags["expected-revision"] ?? decision.revision);
+  if (!Number.isSafeInteger(revision) || revision < 1 || flags["expected-revision"] === true) throw new CliError("--expected-revision must be a positive integer");
+  const result = await request("POST", `${api}/decisions/${encodeURIComponent(id)}/select`, {
+    expected_revision: revision, selected_option: option, instructions: flags.instructions ?? "",
+    confirm_change: flags["confirm-change"] === true, idempotency_key: flags.key ?? crypto.randomUUID(),
+  });
+  if (result.status !== 200) throw new CliError(result.json?.error || "Selection failed", {
+    code: result.status === 409 ? 3 : 1,
+    hint: result.json?.code === "CONFIRM_CHANGE" ? "Review the affected work and repeat with --confirm-change" : undefined,
+  });
+  printJson(result.json);
+}
+
 async function cmdShow(planArg, flags) {
-  const { canonical, model, store } = loadLocal(planArg);
-  const workflow = await localWorkflow(canonical, model);
+  const { canonical, model: raw, store, source } = loadLocal(planArg);
+  const workflow = await localWorkflow(canonical, raw);
+  const model = projectPlan(raw, source, new Set(workflow.tasks.filter(t => t.excluded).map(t => t.id)));
   if (flags.json) {
     printJson({
       path: canonical,
@@ -354,6 +378,7 @@ async function cmdShow(planArg, flags) {
     return;
   }
   out(formatPlanText(model, store));
+  for (const d of workflow.decisions) out(`Decision ${d.id} (r${d.revision}): ${d.selected_option || d.status}${d.instructions ? " · " + d.instructions : ""}`);
   if (workflow.enabled) {
     out(`\nWorkflow revision ${workflow.revision}:`);
     for (const task of workflow.tasks || []) out(`  ${task.id}: ${task.acceptance} · ${task.phase} · ${task.checks_passed || 0}/${task.checks_total || 0} checks${task.blockers?.length ? ` · ${task.blockers.join("; ")}` : ""}`);
@@ -469,9 +494,9 @@ async function cmdBoards(flags, ctx) {
   out(`planboard boards (server ${server.url || baseUrlFor("127.0.0.1", ctx.port)}):`);
   for (const b of boards) {
     const c = b.counts || { done: 0, total: 0 };
-    out(`  ${b.title}  ${c.done}/${c.total} done  agent:${b.presence}${b.pending ? `  ${b.pending} note(s) pending` : ""}\n    ${b.path}\n    ${b.url}`);
+    out(`  ${b.title}  ${c.done}/${c.total} done  agent:${b.presence}${b.pending ? `  ${b.pending} feedback item(s) pending` : ""}\n    ${b.path}\n    ${b.url}`);
   }
-  if (boards.some((b) => b.pending)) out(`next_step: run \`planboard poll <PLAN.md>\` on the board with pending notes.`);
+  if (boards.some((b) => b.pending)) out(`next_step: run \`planboard poll <PLAN.md>\` on the board with pending feedback.`);
 }
 
 function cmdSetupCursor(flags) {
@@ -608,6 +633,8 @@ export async function run(argv) {
       return out(helpText({ version: version() }));
     case "open":
       return cmdOpen(planArg, flags, ctx);
+    case "decision":
+      return cmdDecision(planArg, flags, tail, ctx);
     case "poll":
       return cmdPoll(planArg, flags, ctx);
     case "reply":

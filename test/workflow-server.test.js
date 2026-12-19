@@ -1,6 +1,8 @@
 // HTTP protocol coverage for every supported host identity. These are simulated
 // clients, not assertions that the native host applications are installed.
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -214,4 +216,60 @@ test("workflow HTTP evidence and generic assets cannot expose journals or symlin
   fs.symlinkSync(journal, evidencePath);
   const escaping = await f.api("GET", `${f.route}/workflow/evidence/${evidenceId}`);
   assert.notEqual(escaping.status, 200); assert.equal(escaping.text.includes(claim.token), false);
+});
+
+const decisionBlock = "\n:::decision id=build\n### Build on which host?\n#### Linux {#linux}\n#### Mac {#mac}\n:::\n";
+
+test("concurrent decision writes produce one winner, one conflict and one recoverable poll event", async t => {
+  const f = await fixture(t, { configured: false });
+  fs.appendFileSync(f.plan, decisionBlock);
+  const endpoint = `${f.route}/decisions/build/select`;
+  const race = ["linux", "mac"].map(selected_option => ({ selected_option, instructions: "Run all tests", expected_revision: 1, idempotency_key: requestKey() }));
+  const results = await Promise.all(race.map(body => f.api("POST", endpoint, body)));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  const winner = results.findIndex(r => r.status === 200);
+  assert.equal(results[1 - winner].json.code, "REVISION_CONFLICT");
+  await f.restart();
+  const replay = await f.api("POST", endpoint, race[winner]);
+  assert.deepEqual(replay.json, results[winner].json);
+  const event = (await f.api("GET", `${f.route}/poll?timeout=1`)).json;
+  assert.equal(event.decisions.length, 1);
+  assert.equal(event.decisions[0].selected_option, race[winner].selected_option);
+  assert.equal(event.decisions[0].instructions, "Run all tests");
+  assert.ok(event.decisions[0].event_id);
+  assert.match(event.next_step, /decision .* show/);
+  assert.deepEqual(event.notes, []);
+  await f.restart();
+  assert.equal((await f.api("GET", `${f.route}/poll?timeout=0.03`)).json.status, "waiting");
+  const [current] = (await f.api("GET", `${f.route}/decisions`)).json;
+  assert.equal(current.history.length, 2);
+  assert.equal(current.history[1].event_id, event.decisions[0].event_id);
+});
+
+test("CLI discovers pending choices, selects, reads history and polls alongside regular notes", async t => {
+  const f = await fixture(t, { configured: false });
+  fs.appendFileSync(f.plan, decisionBlock);
+  const cli = async (command, ...args) => {
+    const { stdout } = await promisify(execFile)(process.execPath,
+      ["bin/planboard.js", command, f.plan, ...args, "--port", new URL(f.base).port], { timeout: 5000 });
+    return JSON.parse(stdout);
+  };
+  assert.equal((await cli("decision", "list", "--pending"))[0].id, "build");
+  const args = ["select", "build", "linux", "--instructions", "Use ARM", "--expected-revision", "1", "--key", "linux"];
+  const result = await cli("decision", ...args);
+  assert.equal(result.revision, 2);
+  assert.deepEqual(await cli("decision", ...args), result);
+  await assert.rejects(cli("decision", "select", "build", "mac", "--expected-revision", "1"), { code: 3 });
+  assert.deepEqual(await cli("decision", "list", "--pending"), []);
+  assert.equal((await cli("decision", "show", "build")).instructions, "Use ARM");
+  assert.equal((await cli("decision", "history", "build")).at(-1).selected_option, "linux");
+  assert.equal((await cli("show", "--json")).workflow.decisions[0].revision, 2);
+  await f.api("POST", `${f.route}/notes`, { anchor: { type: "board" }, text: "Check the logs" });
+  await f.api("POST", `${f.route}/send`, {});
+  const feedback = await cli("poll", "--timeout", "1");
+  assert.equal(feedback.notes[0].text, "Check the logs");
+  assert.equal(feedback.decisions[0].instructions, "Use ARM");
+  assert.match(feedback.next_step, /reply/);
+  await cli("decision", "select", "build", "mac");
+  assert.equal((await cli("poll", "--timeout", "1")).decisions[0].previous_option, "linux");
 });

@@ -94,11 +94,32 @@ flowchart LR
 | `[ ]` `[~]` `[x]` `[!]` `[?]` `[-]` | to do · in progress · done · blocked · needs a decision · dropped |
 | `{#id}` at the end of an item, heading or fence info | the stable anchor threads and history key on; never rename one |
 | ```` ```mermaid <id> ```` | a clickable diagram; you can note on a single node |
+| `:::decision id=storage` … `:::` | propose named alternatives for a user to choose in the plan |
 | `![…](relative/path.png)` | an image you can pin a note to at a point |
 
 Plain bullets without a checkbox are notes, not tracked items. Raw HTML/SVG passes through.
 `planboard lint PLAN.md` reports items without ids and duplicate ids; `planboard init` scaffolds
 a plan with the conventions in a comment.
+
+## Interactive decisions
+
+An agent can propose alternatives in the plan. Pick an option, add optional
+instructions and press **Confirm selection**. The agent receives the choice
+on its next poll. **Compare options**, **History** and **Reconsider** stay
+available after confirmation. A recommendation never selects an option for you.
+
+See the [Markdown syntax and agent protocol](docs/decisions.md) or try the
+[local deployment rehearsal](examples/deployment/README.md). It compares AWS ECS,
+Kubernetes and a single VM, then offers storage and rollout choices. Run
+`node scripts/decision-browser-test.js` after `npm ci` with Chromium available
+to exercise the whole loop in a temporary workspace.
+
+Markdown alone supports decisions. The optional workflow adds one equality
+condition per task, such as `"when": {"decision":"database-engine","equals":"sqlite"}`.
+A pending decision holds its branches. Unselected branches drop out of progress
+and dependency checks. Shared tasks wait for the selected path to pass validation.
+Other work can continue. A new answer cancels incompatible runs and marks their
+evidence stale. Files and checkbox characters stay intact.
 
 ## Golden plan structure
 
@@ -108,7 +129,7 @@ Apply and verify; Results and evidence; Handoff and ownership; Timeline. The out
 organizes these as Understand, Decide, Deliver and Continue. Existing plans retain their
 headings and anchors; they do not need conversion to use the continuous reader.
 
-Write facts and requirements as prose, choices as comparison tables, and history as dated
+Write facts and requirements as prose, choices as decision blocks or comparison tables, and history as dated
 events. Only executable work receives task checkboxes. Use `[?]` for an unresolved
 question; after answering, keep its ID in a plain entry with the decision and source.
 An option that was not chosen is not completed work. Record implementation, application
@@ -116,7 +137,7 @@ and acceptance evidence separately, with owners and the actual observation date.
 
 The **Now** strip links to three canonical plain list entries: `{#now-outcome}` and
 `{#now-verified}` in Results, and `{#now-next}` in Handoff. Write the next action and owner
-in that last entry. Open questions supply the input field. Nothing is inferred from
+in that last entry. Open questions and pending decisions supply the input field. Nothing is inferred from
 file modification times or checkbox completion. Older plans without these entries show
 no Now strip. See [the fictional golden-plan example](examples/golden-plan.md).
 
@@ -177,7 +198,7 @@ read the reply next to the item      planboard poll PLAN.md …
   also flip an action's status yourself from the panel; answer questions in a note. Paste or drop a
   screenshot (or use 📎) to attach it: it is stored beside the plan and shown in the thread.
 - **Top bar**: open-plan switching, question/blocker counts, the changes chip, **Export**, and agent presence - *no agent
-  listening*, *agent is listening* (a poll is attached), *agent is working on your notes*
+  listening*, *agent is listening* (a poll is attached), *agent is working on your feedback*
   (delivered, no reply yet). The listening agent's `--owner` label is shown next to it, so you can
   see which model and effort level will read your notes: that is decided by the agent session that
   runs the poll, not by planboard, which never calls a model itself.
@@ -236,7 +257,11 @@ guidance for their host's polling tools.
 | Command | What it does |
 | --- | --- |
 | `planboard <PLAN.md> [--no-open]` | open or re-open the board (starts the local server if needed); prints the URL and the agent's next step |
-| `planboard poll <PLAN.md> [--timeout <sec>] [--owner <label>] [--takeover]` | wait for notes; prints JSON `{status: "feedback", notes: [{id, depth, anchor, text, quote?, kind?, attachments?: [{path, type, bytes}], item, thread}], plan, next_step}` or `{status: "waiting"}` after the timeout |
+| `planboard poll <PLAN.md> [--timeout <sec>] [--owner <label>] [--takeover]` | wait for feedback in JSON `{status: "feedback", decisions?: [...], notes: [{id, depth, anchor, text, quote?, kind?, attachments?: [{path, type, bytes}], item, thread}], plan, next_step}` or `{status: "waiting"}` after the timeout |
+| `planboard decision <PLAN.md> list [--pending]` | list all decisions or only unresolved proposals |
+| `planboard decision <PLAN.md> show <id>` | read the proposal, current revision, instructions and affected completed work |
+| `planboard decision <PLAN.md> select <id> <option> [--instructions <text>] [--expected-revision <n>] [--key <id>] [--confirm-change]` | confirm a human choice, using the decision revision for concurrency checks |
+| `planboard decision <PLAN.md> history <id>` | show recorded proposals, answers and supersessions in revision order |
 | `planboard reply <PLAN.md> [--to <note-id> \| --item <id> \| --section <id>] "text"` | answer on the board (Markdown; `--file <path>` or `--file -` for stdin) |
 | `planboard set <PLAN.md> <item-id> <status>` | flip a checkbox in the file: `todo`, `in_progress`, `done`, `blocked`, `question`, `dropped` (aliases `wip`, `x`, … work) |
 | `planboard show <PLAN.md> [--json]` | the plan as the board sees it: ids, statuses, note counts, pending notes |
@@ -260,9 +285,11 @@ guidance for their host's polling tools.
 | `planboard setup opencode [--global]` | install the OpenCode skill in `.opencode/skills/planboard/SKILL.md`, or the OpenCode config directory's `skills/planboard/SKILL.md` with `--global` (default `~/.config/opencode`); preserves instructions and configuration |
 | `planboard server` / `planboard stop` | run the server in the foreground / stop the daemon |
 
-Poll delivery is at-least-once: notes are marked delivered only after the response is written,
-so a poll that dies before printing leaves them pending and re-running is safe. One poll per
-board at a time; a second one exits 3 with `LISTENER_ACTIVE` unless it passes `--takeover`.
+The server marks feedback delivered after writing the poll response. A disconnect
+before acknowledgement can repeat an event. Deduplicate decisions by `event_id`.
+Check `decisions` even when `notes` is empty. Use `show` and `history` to recover
+if the client loses output. A second concurrent poll exits 3 with `LISTENER_ACTIVE`
+unless it passes `--takeover`.
 
 ## Advanced workflow
 
@@ -489,6 +516,11 @@ that Git action. Skills and keepalive processes do not keep an ended agent turn 
 
 ## Agent support
 
+The Codex, Claude Code, Cursor and OpenCode skills explain how to propose decisions.
+On `decision_selected` or `decision_superseded`, read the current revision and
+instructions, stop incompatible work and resume the eligible tasks. Only notes
+need replies. See [poll examples and recovery](docs/decisions.md#cli-and-polling).
+
 ### Claude Code
 
 Run `planboard setup claude` from the project directory (or add `--global` for all projects).
@@ -589,7 +621,7 @@ permissions.
 | Path | Contents |
 | --- | --- |
 | `PLAN.board/` next to the plan | `notes.json` (the conversation), `events.jsonl` (derived status history), `snapshot.json`, `attachments/` (pasted screenshots, whiteboard sketches as PNG + `.excalidraw`), `visits.json` (this machine's viewing state), `whiteboards/` (autosaved working scenes) |
-| `PLAN.board/workflow/` | private workflow journal, snapshot cache, runtime lock and evidence; use sanitized exports for shared workflow history |
+| `PLAN.board/workflow/` | private journal for workflow and interactive decision state, snapshot cache, runtime lock and evidence. Use reviewed exports to share history |
 | `~/.planboard/` | `server.json` (running daemon), `boards.json` (known boards), `server.log` |
 
 Set `PLANBOARD_STATE_DIR=<dir>` to keep every board's sidecar under one directory (keyed by a
@@ -630,7 +662,7 @@ ip -4 addr show eth0 | grep inet                     # e.g. 192.168.65.3 → ope
 
 ```sh
 npm test                 # node:test - parser, diff, store, export, server, setup
-npm run test:browser     # real workflow journey in Playwright, including mobile and keyboard use
+npm run test:browser     # reader, workflow and decision journeys in Playwright, including mobile and keyboard use
 npm run build            # bundle client/ + Mermaid into dist/client/, copy the whiteboard frame into dist/whiteboard/
 node scripts/build.js --watch
 planboard server         # foreground server with logs on stderr
@@ -653,7 +685,8 @@ not substitute for those missing native runs.
 
 Layout: `src/plan.js` (Markdown → model + HTML), `src/diff.js` (plan snapshots → status
 events), `src/store.js` (sidecar persistence: notes, events, attachments, whiteboard scenes),
-`src/board.js` (one plan at runtime: watcher, notes, poll, sketch feedback), `src/export.js`
+`src/decision-markdown.js` (proposal syntax), `src/decisions.js` (choices, polling and task conditions),
+`client/decisions.js` (interactive cards), `src/board.js` (one plan at runtime: watcher, notes, poll, sketch feedback), `src/export.js`
 (plan + threads → Markdown), `src/server.js` (HTTP + WebSocket), `src/cli.js`, `src/guidance.js`
 (everything the agent is told); `client/main.js` (the browser app), `client/changes.js` (the
 change-review graphics), `client/whiteboard.js` (host side of the Excalidraw frame),

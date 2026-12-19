@@ -250,7 +250,7 @@ function lintConfiguration(config, model, result, issue, workspace) {
   if (!object(config.tasks)) issue("INVALID_CONFIG", "tasks must be an object keyed by explicit plan task id");
   if (!object(config.checks)) issue("INVALID_CONFIG", "checks must be an object keyed by check id");
   const items = new Map(list(model?.items).filter((item) => item?.status).map((item) => [item.id, item]));
-  for (const warning of list(model?.warnings)) if (warning.level === "error") issue("PLAN_ID", warning.message);
+  for (const warning of list(model?.warnings)) if (warning.level === "error" && warning.code !== "DECISION") issue("PLAN_ID", warning.message);
   const criteria = new Map();
   const validTasks = new Map();
   const strings = (value, name, task, { required = false } = {}) => {
@@ -266,6 +266,15 @@ function lintConfiguration(config, model, result, issue, workspace) {
   for (const [id, task] of Object.entries(tasks)) {
     if (!ID.test(id) || !object(task)) { issue("INVALID_CONFIG", `Invalid task configuration: ${id}`, { task: id }); continue; }
     validTasks.set(id, task);
+    if (own(task, "when")) {
+      const when = task.when;
+      const decision = model?.decisions?.find(d => d.id === when?.decision);
+      if (!object(when) || !nonempty(when.decision) || !nonempty(when.equals) || Object.keys(when).length !== 2) {
+        issue("INVALID_CONDITION", `Task ${id} requires when.decision and when.equals`, { task: id });
+      } else if (!decision || !decision.options.some(o => o.id === when.equals)) {
+        issue("UNKNOWN_CONDITION", `Task ${id} references unknown decision or option ${when.decision}=${when.equals}`, { task: id });
+      }
+    }
     const item = items.get(id);
     if (!item || item.autoId) issue("MISSING_TASK_ANCHOR", `Task ${id} must reference an explicit Markdown task anchor`, { task: id });
     if (task.objective !== undefined && !nonempty(task.objective)) issue("INVALID_CONFIG", `Task ${id} objective must be nonempty`, { task: id });

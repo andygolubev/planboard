@@ -576,6 +576,7 @@
           <thead><tr><th>Path</th><th>Holds</th><th>Commit?</th></tr></thead>
           <tbody>
             <tr><td><code>PLAN.md</code></td><td>the plan; the only thing the agent edits</td><td><span class="pill done">yes</span></td></tr>
+            <tr><td><code>PLAN.board/workflow/journal.jsonl</code></td><td>decision history, delivery cursor and optional advanced workflow transactions</td><td><span class="pill blocked">no</span> private receipts can contain credentials</td></tr>
             <tr><td><code>PLAN.board/notes.json</code></td><td>every note and reply with its anchor and state; rewritten atomically on change</td><td><span class="pill done">yes</span></td></tr>
             <tr><td><code>PLAN.board/events.jsonl</code></td><td>the derived status history, append-only</td><td><span class="pill done">yes</span></td></tr>
             <tr><td><code>PLAN.board/snapshot.json</code></td><td>the last parse (items, sections, diagram sources), so the diff continues after a move to another machine</td><td><span class="pill done">yes</span></td></tr>
@@ -588,6 +589,10 @@
         </div>
         <p>The sidecar can be versioned with the plan to retain project discussion and status history. Machine-local visit timestamps and autosaved working scenes are excluded by its <code>.gitignore</code>. <code>PLANBOARD_STATE_DIR</code> can keep sidecars under a separate root, keyed by a hash of each plan path. The shipped example has an empty conversation and history.</p>
         <h3>Export for project records</h3>
+        <h3>Interactive decisions</h3>
+        <p>The Markdown parser turns each <code>:::decision</code> block into one document element. Explicit IDs and a fingerprint of the parsed definition keep answers stable across unrelated edits. The client uses native radio controls and posts the choice, instructions, expected decision revision and retry key to <code>/api/decisions/:id/select</code> on the board. A WebSocket workflow notification refreshes all tabs.</p>
+        <p>The existing single-writer journal also works on boards without a workflow companion. One transaction records the selection, invalidates affected candidates and cancels incompatible work. The history view and poll both read journal events. The poll advances a durable cursor only after writing its response. Agents can use <code>decision</code> commands to recover lost output.</p>
+        <p>Optional <code>when</code> conditions filter dependencies and integration inputs. A task binds the applicable decision revisions into its contract. Shared downstream validation still requires accepted active inputs. Progress filters excluded tasks while the original Markdown and status history remain available. See the <a href="decisions.md">syntax and protocol</a>.</p>
         <p><code>planboard export PLAN.md --out notes/plan-with-threads.md</code> (or the <b>Export</b> button in the top bar) writes one Markdown file: the plan as it is, with every thread folded in as a blockquote right under the item, heading, diagram or image it was about - who said what, when, at which depth, with attachments linked relative to the plan - then notes on the whole plan, threads on elements that no longer exist, and the status history by day. It reads without planboard, and it still parses as the same plan.</p>
       </section>
 
