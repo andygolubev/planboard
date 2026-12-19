@@ -1,0 +1,390 @@
+{
+  "schema_version": 1,
+  "workspace": ".",
+  "objective": "Rehearse a booking service deployment locally",
+  "requirements": [
+    {
+      "id": "pilot",
+      "text": "The selected stack preserves unique reservations through a release and rollback."
+    }
+  ],
+  "tasks": {
+    "inventory": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/inventory.txt"
+      ],
+      "outputs": [
+        "inventory.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-inventory",
+          "text": "Record the local image version and digest"
+        }
+      ],
+      "checks": [
+        "check-inventory"
+      ]
+    },
+    "ecs": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/ecs.txt"
+      ],
+      "outputs": [
+        "ecs.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-ecs",
+          "text": "Describe the ECS service and health check"
+        }
+      ],
+      "checks": [
+        "check-ecs"
+      ],
+      "when": {
+        "decision": "infrastructure",
+        "equals": "ecs"
+      }
+    },
+    "kubernetes": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/kubernetes.txt"
+      ],
+      "outputs": [
+        "kubernetes.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-kubernetes",
+          "text": "Prepare the Kubernetes deployment and readiness probe"
+        }
+      ],
+      "checks": [
+        "check-kubernetes"
+      ],
+      "when": {
+        "decision": "infrastructure",
+        "equals": "kubernetes"
+      }
+    },
+    "vm": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/vm.txt"
+      ],
+      "outputs": [
+        "vm.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-vm",
+          "text": "Prepare a VM service unit with restart limits"
+        }
+      ],
+      "checks": [
+        "check-vm"
+      ],
+      "when": {
+        "decision": "infrastructure",
+        "equals": "vm"
+      }
+    },
+    "postgres": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/postgres.txt"
+      ],
+      "outputs": [
+        "postgres.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-postgres",
+          "text": "Define a PostgreSQL uniqueness constraint"
+        }
+      ],
+      "checks": [
+        "check-postgres"
+      ],
+      "when": {
+        "decision": "database-engine",
+        "equals": "postgres"
+      }
+    },
+    "sqlite": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/sqlite.txt"
+      ],
+      "outputs": [
+        "sqlite.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-sqlite",
+          "text": "Configure a persistent SQLite file and single writer"
+        }
+      ],
+      "checks": [
+        "check-sqlite"
+      ],
+      "when": {
+        "decision": "database-engine",
+        "equals": "sqlite"
+      }
+    },
+    "dynamodb": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/dynamodb.txt"
+      ],
+      "outputs": [
+        "dynamodb.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-dynamodb",
+          "text": "Define the DynamoDB conditional write"
+        }
+      ],
+      "checks": [
+        "check-dynamodb"
+      ],
+      "when": {
+        "decision": "database-engine",
+        "equals": "dynamodb"
+      }
+    },
+    "rolling": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/rolling.txt"
+      ],
+      "outputs": [
+        "rolling.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-rolling",
+          "text": "Model a rolling replacement"
+        }
+      ],
+      "checks": [
+        "check-rolling"
+      ],
+      "when": {
+        "decision": "deployment-strategy",
+        "equals": "rolling"
+      }
+    },
+    "blue-green": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/blue-green.txt"
+      ],
+      "outputs": [
+        "blue-green.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-blue-green",
+          "text": "Model a blue-green traffic switch"
+        }
+      ],
+      "checks": [
+        "check-blue-green"
+      ],
+      "when": {
+        "decision": "deployment-strategy",
+        "equals": "blue-green"
+      }
+    },
+    "canary": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/canary.txt"
+      ],
+      "outputs": [
+        "canary.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-canary",
+          "text": "Define a canary error threshold"
+        }
+      ],
+      "checks": [
+        "check-canary"
+      ],
+      "when": {
+        "decision": "deployment-strategy",
+        "equals": "canary"
+      }
+    },
+    "smoke": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/smoke.txt"
+      ],
+      "outputs": [
+        "smoke.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-smoke",
+          "text": "Test a duplicate booking and restart on the chosen stack"
+        }
+      ],
+      "checks": [
+        "check-smoke"
+      ],
+      "depends_on": [
+        "inventory",
+        "ecs",
+        "kubernetes",
+        "vm",
+        "postgres",
+        "sqlite",
+        "dynamodb"
+      ]
+    },
+    "rollback": {
+      "requirements": [
+        "pilot"
+      ],
+      "scope": [
+        "dry-run/rollback.txt"
+      ],
+      "outputs": [
+        "rollback.txt"
+      ],
+      "criteria": [
+        {
+          "id": "ac-rollback",
+          "text": "Rehearse the chosen rollback and verify the reservation"
+        }
+      ],
+      "checks": [
+        "check-rollback"
+      ],
+      "depends_on": [
+        "smoke",
+        "rolling",
+        "blue-green",
+        "canary"
+      ]
+    }
+  },
+  "checks": {
+    "check-inventory": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-inventory"
+      ]
+    },
+    "check-ecs": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-ecs"
+      ]
+    },
+    "check-kubernetes": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-kubernetes"
+      ]
+    },
+    "check-vm": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-vm"
+      ]
+    },
+    "check-postgres": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-postgres"
+      ]
+    },
+    "check-sqlite": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-sqlite"
+      ]
+    },
+    "check-dynamodb": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-dynamodb"
+      ]
+    },
+    "check-rolling": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-rolling"
+      ]
+    },
+    "check-blue-green": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-blue-green"
+      ]
+    },
+    "check-canary": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-canary"
+      ]
+    },
+    "check-smoke": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-smoke"
+      ]
+    },
+    "check-rollback": {
+      "method": "manual",
+      "required": true,
+      "criteria": [
+        "ac-rollback"
+      ]
+    }
+  }
+}

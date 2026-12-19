@@ -196,10 +196,13 @@ export function createPlanReader({ board, contents, mobile, toolbar, expand, col
 
 // These are references to canonical plain-text entries, not a second editable
 // status record. Old plans without these anchors do not acquire invented facts.
-export function renderNow(items = []) {
+export function renderNow(items = [], decisions = []) {
   const entry = id => items.find(item => item.id === id);
   if (!["now-outcome", "now-next", "now-verified"].some(entry)) return "";
   const questions = items.filter(item => item.status === "question");
+  for (const d of decisions) {
+    if (!d.removed && d.status !== "selected") questions.push({ id: `dc-title-${d.id}`, text: d.title });
+  }
   const fields = [
     ["Latest outcome", entry("now-outcome"), "No outcome recorded"],
     ["Next action · owner", entry("now-next"), "Not assigned"],

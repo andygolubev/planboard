@@ -10,9 +10,10 @@ import path from "node:path";
 
 import chokidar from "chokidar";
 
+import { acknowledgeDecisions, branch, pendingDecisions } from "./decisions.js";
 import { diffSnapshots, snapshotOf } from "./diff.js";
 import { boardDir, canonicalPlanPath, planKey } from "./paths.js";
-import { STATUS_LABEL, findAnchorTarget, parsePlan, renderMarkdown, setItemStatus } from "./plan.js";
+import { STATUS_LABEL, findAnchorTarget, parsePlan, projectPlan, renderMarkdown, setItemStatus } from "./plan.js";
 import { ATTACHMENT_TYPES, BoardStore, DEPTHS, anchorKey } from "./store.js";
 import { Workflow } from "./workflow.js";
 
@@ -99,6 +100,15 @@ export class Board extends EventEmitter {
     this.workflow.close();
   }
 
+  // The watcher debounces writes. Fence commands against a save that has
+  // reached disk but hasn't reached chokidar yet.
+  syncSource() {
+    try {
+      if (!this.error && fs.readFileSync(this.path, "utf8") === this.source) return;
+    } catch { /* refresh publishes the read error */ }
+    this.refresh();
+  }
+
   refresh(observation = {}) {
     let source;
     try {
@@ -129,8 +139,21 @@ export class Board extends EventEmitter {
 
   // ---- state for the browser -------------------------------------------------
 
+  projectedModel() {
+    const s = this.workflow.state;
+    if (!this.model || !s.config) return this.model;
+    const excluded = Object.keys(s.config.tasks || {}).filter(id => branch(s, id) === "excluded");
+    if (!excluded.length) return this.model;
+    const key = JSON.stringify(excluded);
+    if (this.projection?.model !== this.model || this.projection.key !== key) {
+      this.projection = { model: this.model, key, plan: projectPlan(this.model, this.source, new Set(excluded), this.assetBase) };
+    }
+    return this.projection.plan;
+  }
+
   state() {
-    const m = this.model;
+    const workflow = this.workflow.publicState();
+    const m = this.projectedModel();
     const visit = this.store.visitInfo();
     const sinceIso = visit.since || visit.visit_started;
     const notes = this.store.notes.map((n) => this.decorateNote(n));
@@ -164,12 +187,12 @@ export class Board extends EventEmitter {
       attachment_base: this.attachmentBase,
       attachment_types: Object.keys(ATTACHMENT_TYPES).filter((t) => t.startsWith("image/")),
       features: this.features,
-      workflow: this.workflow.publicState(),
+      workflow,
     };
   }
 
   summary() {
-    const m = this.model;
+    const m = this.projectedModel();
     return {
       key: this.key,
       path: this.path,
@@ -178,7 +201,7 @@ export class Board extends EventEmitter {
       counts: m ? m.counts : null,
       presence: this.presence,
       queued: this.store.queued().length,
-      pending: this.store.pending().length,
+      pending: this.store.pending().length + pendingDecisions(this.workflow.store).length,
       error: this.error,
       updated_at: this.updatedAt,
     };
@@ -341,9 +364,10 @@ export class Board extends EventEmitter {
       old.resolve({ status: "replaced" });
     }
     const pending = this.store.pending();
-    if (pending.length) {
+    const decisions = pendingDecisions(this.workflow.store);
+    if (pending.length || decisions.length) {
       this.pollOwner = owner;
-      return { promise: Promise.resolve({ status: "feedback", notes: pending }), poll: null };
+      return { promise: Promise.resolve({ status: "feedback", notes: pending, decisions }), poll: null };
     }
     const poll = { owner, worker, coordinatorToken, resolve: null, timer: null };
     const promise = new Promise((resolve) => {
@@ -368,9 +392,10 @@ export class Board extends EventEmitter {
       catch { this.poll.resolve({ status: "replaced" }); return; }
     }
     const pending = this.store.pending();
-    if (!pending.length) return;
+    const decisions = pendingDecisions(this.workflow.store);
+    if (!pending.length && !decisions.length) return;
     const poll = this.poll;
-    poll.resolve({ status: "feedback", notes: pending });
+    poll.resolve({ status: "feedback", notes: pending, decisions });
   }
 
   // The poll request went away (client disconnected or finished). Only the
@@ -384,7 +409,12 @@ export class Board extends EventEmitter {
     if (!this.poll && this.presence === "listening") this.setPresence("waiting");
   }
 
-  markDelivered(ids) {
+  markDelivered(ids, decisions = []) {
+    if (decisions.length) {
+      acknowledgeDecisions(this.workflow.store, decisions);
+      this.workflow.notify();
+      this.setPresence("working");
+    }
     const taken = this.store.takePending(ids);
     if (taken.length) {
       this.setPresence("working");

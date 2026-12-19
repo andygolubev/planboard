@@ -11,9 +11,9 @@ export const PLAN_STRUCTURE = `Golden plan structure
   3. Architecture {#architecture}: the current design and rationale. Use a diagram
      only when it clarifies the design; keep old designs in supporting details.
   4. Decisions and questions {#decisions}: what must be decided, by whom, why,
-     and which action depends on it. Compare options in a table on the same
-     dimensions. Label recommendations; record the selected option, actor, date,
-     rationale and source. Options are not tasks. Unchosen does not mean done.
+     and which action depends on it. Use a :::decision block for interactive
+     alternatives or a table for reference. Label recommendations and give the
+     rationale. The board records confirmed selections in decision history.
   5. Risks and dependencies {#risks}: consequence, owner, mitigation and affected
      work; link related plans. Recheck assumptions when a dependency changes.
   6. Implementation {#implementation}: concrete actions with owner, completion
@@ -57,7 +57,7 @@ export const PLAN_STRUCTURE = `Golden plan structure
   in Results for the latest known outcome, {#now-verified} there for its last
   verified date/source (or Not yet verified), and {#now-next} in Handoff for the
   next action and owner. Keep these short; link their evidence or action. Open
-  [?] questions supply Needs your input. Do not maintain a duplicate Now section.
+  [?] questions and pending decisions supply Needs your input. Do not maintain a duplicate Now section.
   On resume or closeout, reconcile current scope, choices, diagrams, work states,
   evidence and handoff; add significant changes to Timeline. Existing authorization
   persists: optional questions do not block unrelated authorized work, and silence
@@ -138,7 +138,27 @@ export const WORKFLOW = `Review loop
      you work, like a whiteboard at a daily stand-up.
   Never rename ids. Prefer many small items over one vague one.`;
 
-export const ADVANCED_WORKFLOW = `Advanced workflow (opt-in)
+export const ADVANCED_WORKFLOW = `Interactive decisions
+  Propose alternatives in Markdown. Use one top-level :::decision id=storage
+  line (optionally append item=task-id), a ### title and context, then two or
+  more #### Option name {#option-id} headings. Under each, use Advantages:
+  and Disadvantages: with bullet lists, optional Effort: and Risk: lines.
+  Mark at most one with Recommended: true and follow it with Rationale: text.
+  Close with ::: on its own line. Keep IDs stable. Editing a definition
+  supersedes its answer. Never choose on the user's behalf without instructions.
+
+  Run \`planboard decision PLAN.md list --pending\` to discover open choices.
+  On feedback, read decisions[] even if notes[] is empty. Deduplicate by
+  event_id. Check \`planboard decision PLAN.md show <id>\` for the latest
+  revision before acting on decision_selected or decision_superseded.
+  Use selected_option and instructions, stop incompatible work, review stale
+  evidence and continue eligible tasks. Never revert code automatically.
+  Only notes require replies. Re-poll, retaining coordinator flags if enabled.
+  After restart, list all decisions and inspect history <id> before resuming.
+  Workflow tasks can use "when": {"decision":"storage","equals":"postgres"}.
+  Check resume for eligible work. Unrelated tasks can proceed immediately.
+
+Advanced workflow (opt-in)
   A sibling PLAN.workflow.json enables source-backed tasks, workers, candidate
   artifacts, checks and durable recovery. Plain Markdown plans keep working.
   Start with \`planboard spec PLAN.md init --key setup-1\`, or pass --file config.json.
@@ -225,8 +245,12 @@ the plan, so the same board serves the whole project day after day.
 Commands
   planboard <PLAN.md> [--no-open]      open (or re-open) the board; prints its URL
   planboard poll <PLAN.md> [--timeout <sec>] [--owner <label>] [--takeover]
-                                       wait for notes; prints JSON (see below). --owner is shown on the board:
+                                       wait for feedback; prints JSON (see below). --owner is shown on the board:
                                        use a descriptive label, e.g. --owner "Review agent"
+  planboard decision <PLAN.md> list [--pending]
+  planboard decision <PLAN.md> show|history <decision-id>
+  planboard decision <PLAN.md> select <decision-id> <option-id> [--instructions <text>]
+                                       [--expected-revision <n>] [--key <id>] [--confirm-change]
   planboard reply <PLAN.md> [--to <note-id> | --item <id> | --section <id>] "<text>"
                                        answer on the board (Markdown; --file <path> or - for stdin)
   planboard set <PLAN.md> <item-id> <status>
@@ -271,10 +295,12 @@ Poll output (JSON on stdout)
   { "status": "feedback", "notes": [ { "id", "at", "depth", "anchor", "text", "quote", "kind",
       "attachments": [ { "path", "type", "bytes" } ],
       "item": { "id", "text", "status", "section" }, "thread": [ ...earlier notes and replies... ] } ],
+    "decisions": [ { "event_id", "type", "decision_id", "selected_option", "instructions", "revision" } ],
     "plan": { "path", "counts" }, "next_step": "..." }
+  The decisions array appears only when an answer changes or is superseded.
   { "status": "waiting" }     only with --timeout, when nothing arrived in time
-  Delivery is at-least-once: a poll that dies before printing leaves the notes
-  pending, so re-running it is always safe. A second concurrent poll on the same
+  Feedback stays pending until the server writes the response. Check decision
+  history if client output is lost. A second concurrent poll on the same
   plan is refused (exit 3) unless --takeover is passed.
   Claude Code: use a tracked background poll (run_in_background), or --timeout 540.
   Codex: use --timeout 30; if the shell yields a session id, collect that session
@@ -318,7 +344,9 @@ export function openNextStep(planPath) {
   );
 }
 
-export function feedbackNextStep(planPath, notes) {
+export function feedbackNextStep(planPath, notes, decisions = []) {
+  const choices = decisions.length ? `Check the latest revision with planboard decision ${planPath} show <id>. Deduplicate decisions by event_id, follow current instructions and stop superseded work. Preserve implementation files. Review stale evidence and resume eligible tasks. ` : "";
+  if (!notes.length && decisions.length) return choices + `Poll ${planPath} again with the same owner and coordinator flags. Decisions need no note reply.`;
   const ids = notes.map((n) => n.id).join(", ");
   const depths = new Set(notes.map((n) => n.depth || "normal"));
   const hints = [];
@@ -328,7 +356,7 @@ export function feedbackNextStep(planPath, notes) {
   if (notes.some((n) => n.kind === "sketch")) hints.push("a sketch note is the user's whiteboard edit of a diagram: its text lists what moved, the PNG shows it, the .excalidraw file is the exact scene - change the mermaid source in the plan to match");
   return (
     `Modify files only; do not create commits, create branches, or push unless the user explicitly requests that Git action. ` +
-    `Handle every note (${ids}): read its thread, edit ${planPath} where the plan should change, ` +
+    choices + `Handle every note (${ids}): read its thread, edit ${planPath} where the plan should change, ` +
     `flip statuses with \`planboard set ${planPath} <item-id> <status>\`, and reply to each with ` +
     `\`planboard reply ${planPath} --to <note-id> "<short answer>"\` so the answer appears next to the item. ` +
     `Link each updated item, section, or diagram in your reply using [label](#stable-id), so the user can jump to the change from Thread or Activity. ` +
@@ -366,8 +394,8 @@ Keep reference material and earlier alternatives here; keep the current design a
 
 No open questions recorded. Add only actual questions, with respondent and affected work.
 
-<!-- For an open choice, use [?] with a stable ID and a table of comparable options.
-Record the eventual selection, actor, date and source as plain text with the same ID. -->
+<!-- Use :::decision blocks for interactive alternatives (see planboard --help).
+Use [?] with a stable ID for a free-form question. Record its answer and source. -->
 
 ## Risks and dependencies {#risks}
 

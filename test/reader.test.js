@@ -48,3 +48,11 @@ test("new plan scaffolding is parseable without fabricated work or verification"
   assert.match(renderNow(model.items), /Not yet verified/);
   assert.match(model.html, /<details id="architecture-context">/);
 });
+
+test("Now links to live choices and ignores superseded removals and confirmed answers", () => {
+  const items = [{ id: "now-next", text: "Prepare deployment" }];
+  const choices = [{ id: "gone", status: "superseded", removed: true }, { id: "done", status: "selected" },
+    { id: "db", title: "Database <choice>", status: "proposed" }];
+  assert.match(renderNow(items, choices), /href="#dc-title-db">Database &lt;choice&gt;<\/a>/);
+  assert.match(renderNow(items, choices.slice(0, 2)), /No open questions recorded/);
+});

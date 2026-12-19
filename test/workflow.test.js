@@ -117,3 +117,113 @@ test("expired leases and coordinator takeover prevent obsolete writes", (t) => {
   f.call("worker", "coordinator", { worker: other.id, worker_token: other.worker_token, takeover: true });
   assert.throws(() => f.call("run", "create", { task: "ui", ...f.owner }), /confirmed coordinator/);
 });
+
+function branches(t) {
+  const f = fixture(t);
+  fs.appendFileSync(f.file, `
+- [ ] Independent {#other}
+- [ ] Final verification {#verify}
+
+:::decision id=path
+### Which implementation?
+#### A {#a}
+#### B {#b}
+:::
+`);
+  const spec = config();
+  spec.tasks.backend.when = { decision: "path", equals: "a" };
+  spec.tasks.ui.when = { decision: "path", equals: "b" };
+  for (const id of ["other", "verify"]) {
+    spec.tasks[id] = { requirements: ["REQ-1"], criteria: [{ id: `AC-${id}`, text: id }],
+      scope: [`${id}.txt`], outputs: ["report"], checks: [id], depends_on: id === "verify" ? ["integration"] : [] };
+    spec.checks[id] = { method: "manual", required: true, criteria: [`AC-${id}`] };
+  }
+  f.call("spec", "configure", { config: spec });
+  assert.deepEqual(f.board.workflow.state.specs.issues, []);
+  const select = (selected_option, expected_revision, confirm_change = false) => f.board.workflow.selectDecision("path",
+    { selected_option, expected_revision, confirm_change, idempotency_key: uid("select"), instructions: "Keep the API" });
+  const next = () => f.board.workflow.resume().next_actions.map(t => t.task);
+  const worker = f.worker();
+  const start = id => assignment(f, id, worker).claim;
+  const finish = claim => {
+    const candidate = submit(f, claim);
+    assert.equal(check(f, candidate.jobs[0], worker).gate.acceptance, "accepted");
+    return candidate.artifact.id;
+  };
+  return { f, spec, next, select, worker, start, finish };
+}
+
+test("a pending choice blocks only its paths and joins, invalid references stay local", t => {
+  const { f, spec, select, next, start, finish } = branches(t);
+  assert.deepEqual(next(), ["other"]);
+  assert.throws(() => start("backend"), { code: "DEPENDENCY_BLOCKED" });
+  const independent = start("other");
+  spec.tasks.backend.when.equals = "absent";
+  spec.tasks.ui.when = { decision: "unknown", equals: "b" };
+  spec.tasks.verify.when = null;
+  f.call("spec", "configure", { config: spec });
+  const issues = f.board.workflow.state.specs.issues;
+  assert.deepEqual(issues.map(i => i.code), ["UNKNOWN_CONDITION", "UNKNOWN_CONDITION", "INVALID_CONDITION"]);
+  select("a", 1);
+  assert.throws(() => start("backend"), { code: "DEPENDENCY_BLOCKED" });
+  assert.throws(() => start("ui"), { code: "DEPENDENCY_BLOCKED" });
+  finish(independent);
+  assert.equal(f.board.workflow.resume().validated[0].id, "other");
+});
+
+test("selected branches join on current accepted inputs and exclude alternatives from progress", t => {
+  const { f, select, next, start, finish, worker } = branches(t);
+  select("a", 1);
+  assert.deepEqual(next(), ["backend", "other"]);
+  assert.throws(() => start("ui"), { code: "DEPENDENCY_BLOCKED" });
+  const claim = start("backend");
+  assert.deepEqual(claim.packet.choices, [{ decision_id: "path", revision: 2, selected_option: "a", instructions: "Keep the API" }]);
+  const a = finish(claim);
+  assert.deepEqual(next(), ["integration", "other"]);
+  const combined = f.call("run", "integrate", { task: "integration", artifacts: [a], ...f.owner });
+  assert.deepEqual(Object.keys(combined.artifact.dependency_artifacts), ["backend"]);
+  assert.equal(check(f, combined.jobs[0], worker).gate.acceptance, "accepted");
+  const downstream = start("verify");
+  assert.deepEqual(downstream.packet.choices, claim.packet.choices);
+  finish(downstream);
+  finish(start("other"));
+  for (const id of ["backend", "integration", "other", "verify"]) f.board.setStatus(id, "done");
+  const state = f.board.state();
+  assert.equal(state.counts.done, 4);
+  assert.equal(state.counts.total, 4);
+  assert.equal(state.sections[0].counts.total, 4);
+  assert.equal(f.board.summary().counts.total, 4);
+  assert.deepEqual(f.board.workflow.resume().incomplete, []);
+  assert.throws(() => select("b", 2), { code: "CONFIRM_CHANGE" });
+  assert.deepEqual(next(), []);
+  const event = select("b", 2, true);
+  assert.equal(event.stale_artifacts.length, 3);
+  assert.equal(f.board.state().counts.done, 3);
+  assert.deepEqual(next(), ["ui"]);
+  assert.deepEqual(f.board.workflow.resume().validated.map(t => t.id), ["other"]);
+  assert.equal(f.board.workflow.publicState().tasks.find(t => t.id === "verify").acceptance, "stale");
+  assert.equal(fs.readFileSync(path.join(f.dir, "app/backend.txt"), "utf8"), "backend");
+  const b = finish(start("ui"));
+  assert.throws(() => f.call("run", "integrate", { task: "integration", artifacts: [a, b], ...f.owner }), /inactive branch/);
+  assert.deepEqual(next(), ["integration"]);
+});
+
+test("decision changes fence running workers and checks, including an A to B to A change", t => {
+  const { f, start, worker, select } = branches(t);
+  select("a", 1);
+  const old = start("backend");
+  select("b", 2);
+  select("a", 3);
+  assert.throws(() => submit(f, old), { code: "STALE_ATTEMPT" });
+  const candidate = submit(f, start("backend"));
+  const job = candidate.jobs[0].id;
+  const checkLease = f.call("validate", "start", { job, worker: worker.id, worker_token: worker.worker_token });
+  select("b", 4, true);
+  assert.throws(() => f.call("validate", "result", { job, token: checkLease.token, outcome: "passed" }), { code: "STALE_CHECK" });
+  assert.equal(f.board.workflow.state.artifacts[candidate.artifact.id].stale, true);
+  const replacement = start("ui");
+  // A watched file edit can reach disk before the debounced notification.
+  fs.writeFileSync(f.file, fs.readFileSync(f.file, "utf8").replace("Which implementation?", "Which protocol?"));
+  assert.throws(() => submit(f, replacement), { code: "STALE_ATTEMPT" });
+  assert.equal(f.board.workflow.resume().interactive_decisions[0].status, "superseded");
+});
